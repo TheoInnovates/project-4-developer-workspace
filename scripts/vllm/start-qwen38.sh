@@ -31,8 +31,9 @@
 #   - No --max-num-seqs cap. Nemotron's `4` was co-tenancy throttling for the
 #     dev stack that no longer runs on this host.
 #
-#   - Thinking is ON, which is the model's default, and reasoning_effort
-#     defaults to 'xhigh'. That is invisible latency, not free: measured here,
+#   - Thinking is ON (the model's default), with the template's fallback
+#     reasoning_effort lowered to 'low' as of 2026-08-21 ('xhigh' originally,
+#     then 'medium' on 2026-08-19). Reasoning is invisible latency, not free:
 #     "is 91 prime?" burns ~140 reasoning tokens at ~8.3 tok/s. Suppress with
 #     chat_template_kwargs={"enable_thinking": false} (verified: reasoning goes
 #     to zero) or turn it down with reasoning_effort.
@@ -84,6 +85,24 @@
 set -e
 
 echo "[qwen38] Serving ${QWEN38_MODEL} on port ${QWEN38_PORT:-8001}..."
+# --chat-template: the model's own default resolves an omitted reasoning_effort
+# to 'xhigh', which reasons essentially unboundedly (see 2026-08-19 postmortem —
+# 3 attempts, hours of wall-clock, zero output, on a Pac-Man build). This is a
+# one-line-changed copy of the stock template (default -> 'medium'); everything
+# else, including explicit reasoning_effort=low/medium/xhigh from callers who
+# set it themselves, is untouched. See vllm-templates/qwen38-chat-template.jinja
+# for the full rationale and diff-equivalent comment.
+# 2026-08-21: thinking stays ON, but the template's default reasoning_effort is now
+# 'low' (was 'medium'). --reasoning-parser qwen3 is REQUIRED while thinking is on --
+# it splits the model's <think> block out of content into the `reasoning` field.
+#
+# Landmine for anyone tempted to disable thinking here: this flag must come out at
+# the same time. The parser splits on a </think> in the OUTPUT; with thinking off the
+# model emits no think tags, so the parser classifies the entire answer as reasoning
+# and returns content:null. It is easy to miss because vLLM skips the parser when a
+# request *explicitly* sends enable_thinking:false -- so the OpenWebUI coding lane
+# (which does) looks healthy while direct API callers get empty responses. Verified
+# both ways against this server on 2026-08-21.
 exec vllm serve "${QWEN38_MODEL}" \
     --host 0.0.0.0 \
     --port "${QWEN38_PORT:-8001}" \
@@ -93,5 +112,7 @@ exec vllm serve "${QWEN38_MODEL}" \
     --reasoning-parser qwen3 \
     --enable-auto-tool-choice \
     --tool-call-parser qwen3_coder \
+    --enable-prefix-caching \
     --speculative-config '{"method":"mtp","num_speculative_tokens":3}' \
+    --chat-template /workspace/chat-template.jinja \
     --api-key "${VLLM_API_KEY}"
