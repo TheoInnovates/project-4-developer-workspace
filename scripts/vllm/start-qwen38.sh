@@ -1,5 +1,7 @@
 #!/bin/bash
-# Serve Qwen3.8-27B-FP8 on the spark-d5dd GB10 — replaces Nemotron 3 Super.
+# Serve Qwen3.8-27B-FP8 on a GB10 Spark. Written for spark-d5dd (replacing
+# Nemotron 3 Super); since 2026-09-02 spark-06ad runs this same script and
+# profile, so keep it host-neutral — per-host values live in .env.spark-*.
 # Flags follow the official vLLM recipe (recipes.vllm.ai/Qwen/Qwen3.8-27B),
 # adapted for co-tenancy with imagefactory + debt-advisor:
 #
@@ -82,6 +84,12 @@
 #     point for mixed use: code holds up at position 3 (0.877) while prose
 #     collapses (0.312). If this host ever serves code exclusively, 4-5 is
 #     worth testing; for mixed traffic the extra drafts would be wasted work.
+#
+#     TEST 2026-09-15 (d5dd, temporary): bumped to 4 to measure the real
+#     delta against model-bench tasks 5+11 before deciding whether to keep
+#     it. Lossless either way (MTP is exact under verification); the only
+#     risk is wasted draft compute if acceptance drops. Revert to 3 if this
+#     doesn't clearly help, since this script is shared with spark-06ad.
 set -e
 
 echo "[qwen38] Serving ${QWEN38_MODEL} on port ${QWEN38_PORT:-8001}..."
@@ -113,6 +121,6 @@ exec vllm serve "${QWEN38_MODEL}" \
     --enable-auto-tool-choice \
     --tool-call-parser qwen3_coder \
     --enable-prefix-caching \
-    --speculative-config '{"method":"mtp","num_speculative_tokens":3}' \
+    --speculative-config '{"method":"mtp","num_speculative_tokens":4}' \
     --chat-template /workspace/chat-template.jinja \
     --api-key "${VLLM_API_KEY}"
