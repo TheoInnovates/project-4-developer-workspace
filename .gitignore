@@ -10,8 +10,14 @@ caddy/certs/
 .env.aws
 .env.spark-d5dd
 .env.spark-06ad
+.env.pve
 # Allow committed examples
 !.env.*.example
+
+# Ad-hoc backups made before risky edits (env backups carry the same
+# passwords as the env files above) and Python bytecode
+*.bak-*
+__pycache__/
 
 # Homepage logs
 homepage/config/logs/

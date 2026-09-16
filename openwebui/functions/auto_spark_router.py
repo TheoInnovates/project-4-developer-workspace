@@ -1,21 +1,59 @@
 """
 title: Auto (Spark) Router
 author: local
-version: 0.2.0
+version: 0.7.0
 license: MIT
-description: One model that auto-routes each turn between the two Spark vLLM endpoints. Streams the chosen model's reply.
+description: One model that auto-routes each turn between the two Spark vLLM lanes (coding -> Qwen3.8-27B on spark-06ad, everything else -> gpt-oss-120b on spark-d5dd). Streams the chosen lane's reply.
 
-The split is fast-lane vs smart-lane, not coding vs reasoning. Both models code
-well; they differ by an order of magnitude in decode speed, because decode on a
-GB10 is bandwidth-bound and these two sit at opposite ends of bytes-read-per-token:
+2026-09-15: SMART LANE IS NOW openai/gpt-oss-120b on spark-d5dd (compose
+profile `gptoss`, replacing qwen38 there). Same-day model-bench comparison:
+~37 tok/s vs the 27B's ~19.5; 125/125 on the refactor task in 21 s at low
+effort; 88-104/104 on the 4-file task across three runs where the 27B scores
+103-104 every run — so the keyword heuristic below is a QUALITY split again:
+coding turns go to the 27B on 06ad (reliability), everything else to the
+faster gpt-oss on d5dd. reasoning_effort goes out top-level, which is exactly
+what gpt-oss requires (low|medium; never high — it reasons past a 32k budget
+with no answer). Reasoning arrives in the `reasoning` field. Rollback: d5dd
+back to profile `qwen38` and smart_model back to Qwen/Qwen3.8-27B-FP8.
 
-  fast  (spark-06ad) Qwen3-Coder-Next-FP8  80B MoE, ~3B active  -> ~3GB/token
-  smart (spark-d5dd) Qwen3.8-27B-FP8       27B dense            -> ~28GB/token
+2026-09-02: FAST LANE BACK, SAME MODEL ON BOTH SPARKS. spark-06ad now runs
+the identical Qwen3.8-27B-FP8 deployment as spark-d5dd (shared `qwen38`
+compose profile, same start script, patched template and flags — see
+project-4-workspace/scripts/deploy.sh). coder_url points at 06ad again, so
+the coding heuristic below is now purely a LOAD SPLIT between two equal
+GPUs: coding turns go to 06ad, everything else to d5dd, with the same
+quality either way. Both lanes think at reasoning_effort=low by default
+(coding_thinking valve, see 2026-08-24 note in pipe()).
+If 06ad goes back to video duty (vllm-qwen38 stopped for ComfyUI), set
+coder_url to the smart lane URL so coding turns keep working; the
+2026-08-19 → 09-02 period ran exactly that way.
 
-So short/mechanical turns go to fast, and anything wanting real deliberation
-(or an image) goes to smart. Note the keyword heuristic below still sends
-coding keywords to fast — that is a *speed* choice, not a quality one:
-Qwen3.8-27B is the stronger coder (SWE-bench Pro 61.7 vs 44.3).
+2026-08-18: fast lane swapped to Qwen3.6-35B-A3B-FP8 (kept). Smart lane's
+planned swap to Qwen3.5-122B-A10B-NVFP4 (txn545's 3rd-party requant) was
+DISQUALIFIED after testing: 3/3 independent attempts at a simple build task
+(Snake game) produced different pathological generation failures —
+repetition collapse twice, a 376K-character runaway reasoning trace that
+never produced content once — where the old dense model this replaced
+succeeded on its first real attempt. Short trivial-prompt smoke tests looked
+completely fine and did NOT catch this; it only showed up on longer
+generations. Reverted smart_url/smart_model to Qwen3.8-27B-FP8 below. Full
+writeup: see project memory / deploy.sh comment on the spark-d5dd target.
+Don't re-attempt this swap without re-running that test against whatever
+quant is being considered.
+
+  fast  (spark-06ad) Qwen3.8-27B-FP8       27B dense — SWE-bench Pro 61.7
+        endpoint http://100.102.222.96:8001/v1/chat/completions
+        (2026-08-18 → 09-02 this lane was Qwen3.6-35B-A3B-FP8, 35B MoE ~3B
+         active; that profile `qwen36` is kept on 06ad as a rollback)
+  smart (spark-d5dd) openai/gpt-oss-120b   117B MoE, 5.1B active — ~37 tok/s
+        endpoint http://100.108.158.44:8001/v1/chat/completions
+        (2026-08-19 → 09-15 this lane was Qwen3.8-27B-FP8; that profile
+         `qwen38` is kept on d5dd as the rollback)
+
+Since 2026-09-15 the lanes differ again (see the note at the top), so the
+keyword heuristic below is a quality/speed choice: code to the 27B, the rest
+to gpt-oss. It is still keyword-based rather than round-robin so a coding
+session tends to land on one box and benefit from that box's prefix cache.
 """
 import json
 import requests
@@ -34,10 +72,11 @@ OPENAI_PASSTHROUGH = (
 class Pipe:
     class Valves(BaseModel):
         smart_url: str = Field(default="http://100.108.158.44:8001/v1/chat/completions", description="Smart lane (spark-d5dd) chat-completions URL.")
-        smart_model: str = Field(default="Qwen/Qwen3.8-27B-FP8", description="Smart lane model id.")
-        smart_reasoning_effort: str = Field(default="low", description="reasoning_effort for the smart lane. Only 'low' and 'medium' can be sent on the wire; any other value (e.g. 'xhigh', 'default') omits the field, which is how the model's own xhigh default is selected. The model defaults to xhigh, which is expensive at ~8 tok/s — 'low' keeps interactive latency sane. Callers may override per request.")
-        coder_url: str = Field(default="http://100.102.222.96:8001/v1/chat/completions", description="Fast lane (spark-06ad) chat-completions URL.")
-        coder_model: str = Field(default="Qwen/Qwen3-Coder-Next-FP8", description="Fast lane model id.")
+        smart_model: str = Field(default="openai/gpt-oss-120b", description="Smart lane model id — what spark-d5dd's vLLM serves. Since 2026-09-15 that is openai/gpt-oss-120b (compose profile `gptoss`): ~37 tok/s vs the 27B's ~19.5, 125/125 on model-bench's refactor task in 21 s, 88-104/104 on the 4-file task across three runs (the 27B is 103-104 every time, which is why the CODING lane stays on the 27B). Rollback if d5dd goes back to profile `qwen38`: Qwen/Qwen3.8-27B-FP8. (2026-08-18: the Qwen3.5-122B-A10B-NVFP4 swap was disqualified for generation instability — see module docstring.)")
+        smart_reasoning_effort: str = Field(default="low", description="reasoning_effort for the smart lane, sent TOP-LEVEL (which is what gpt-oss requires; chat_template_kwargs is not honoured for it). Only 'low' and 'medium' are passed through; anything else omits the field. For gpt-oss-120b: low = 21 s on the refactor task and 92/104 on the 4-file task, medium = 104 and 88 across two runs — medium reasons ~2x longer for a coverage gain that is not consistent. NEVER 'high': it reasoned past a 32k-token cap with zero content. (When the lane was Qwen3.8-27B this valve also kept it off its xhigh default.) Callers may override per request.")
+        coding_thinking: bool = Field(default=True, description="Thinking ON for the coding lane. Set 2026-08-24 from ~/projects/model-bench (290 hidden tests): thinking at reasoning_effort=low beat thinking-off 88/90 vs 26/90 on a spec-dense task and 104/104 vs 3/104 on a multi-file one, tied 40/40 on bug-fixing and within noise on single-file modules. Cost is latency: coding turns run roughly 1.5-6x longer. Set False to restore the pre-2026-08-24 snappy default.")
+        coder_url: str = Field(default="http://100.102.222.96:8001/v1/chat/completions", description="Fast lane (spark-06ad) chat-completions URL. Since 2026-09-02 06ad serves the same Qwen3.8-27B-FP8 as d5dd, so this lane is a load split, not a different model. If 06ad is handed back to video duty (vllm-qwen38 stopped), set this to the smart lane URL http://100.108.158.44:8001/v1/chat/completions so coding turns keep working.")
+        coder_model: str = Field(default="Qwen/Qwen3.8-27B-FP8", description="Fast lane model id (what 06ad's vLLM serves). Rollback if 06ad's `qwen36` profile is ever restored: Qwen/Qwen3.6-35B-A3B-FP8 — and set coding_thinking=False for that model (its thinking-on default burned a whole 300-token budget with no content, 2026-08-18).")
         api_key: str = Field(default="local-vllm-key", description="vLLM API key.")
         show_route: bool = Field(default=True, description="Prefix replies with a small banner showing which model was chosen.")
         timeout: int = Field(default=600, description="Upstream timeout (seconds).")
@@ -47,6 +86,16 @@ class Pipe:
 
     def pipes(self):
         return [{"id": "auto-spark", "name": "Auto (Spark)"}]
+
+    # Banner text is derived from the valves rather than hard-coded so it stays
+    # truthful when someone repoints a lane (e.g. coder_url -> d5dd while 06ad
+    # is on video duty). Unknown hosts fall back to the bare hostname/IP.
+    _HOSTS = {"100.102.222.96": "spark-06ad", "100.108.158.44": "spark-d5dd"}
+
+    def _label(self, url: str, model: str, lane: str) -> str:
+        host = url.split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+        short = model.rsplit("/", 1)[-1].replace("-FP8", "")
+        return f"{short} @ {self._HOSTS.get(host, host)} ({lane})"
 
     def _is_coding(self, text: str) -> bool:
         if "```" in text:
@@ -74,14 +123,31 @@ class Pipe:
         messages = body.get("messages", [])
         coding = self._is_coding(self._last_user(messages))
         if coding:
-            url, model, label = self.valves.coder_url, self.valves.coder_model, "Qwen3-Coder (fast)"
+            url, model = self.valves.coder_url, self.valves.coder_model
+            label = self._label(url, model, "coding, thinking low" if self.valves.coding_thinking else "coding, no-think")
         else:
-            url, model, label = self.valves.smart_url, self.valves.smart_model, "Qwen3.8-27B (smart)"
+            url, model = self.valves.smart_url, self.valves.smart_model
+            label = self._label(url, model, "smart")
 
         payload = {"model": model, "messages": messages}
         for k in OPENAI_PASSTHROUGH:
             if k in body and body[k] is not None:
                 payload[k] = body[k]
+        # Fast lane's whole reason to exist is low-latency mechanical turns,
+        # but Qwen3.6-35B-A3B thinks by default like the smart lane does —
+        # verified 2026-08-18: with thinking on, "write a python function to
+        # reverse a string" burned an entire 300-token budget on a reasoning
+        # trace and never emitted content at all (content: null). Default
+        # thinking OFF for this lane; callers can still opt back in by
+        # sending their own chat_template_kwargs.
+        # 2026-08-24: default flipped to thinking-ON for coding (coding_thinking
+        # valve). The 2026-08-18 finding below still holds for the OLD fast-lane
+        # model (Qwen3.6-35B-A3B); on Qwen3.8-27B, benchmarking showed thinking
+        # off collapses on spec-dense and multi-file work. Truncation is not a
+        # risk here: neither this router nor OpenWebUI sets max_tokens, so vLLM
+        # uses the remaining 262k context.
+        if coding and "chat_template_kwargs" not in payload and not self.valves.coding_thinking:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         # Qwen3.8 thinks at reasoning_effort=xhigh unless told otherwise, and
         # that thinking is invisible latency: measured on spark-d5dd, "is 91
         # prime?" spends ~140 reasoning tokens at ~8.3 tok/s. Apply the valve
@@ -93,7 +159,7 @@ class Pipe:
         # model's chat template accepts (xhigh|medium|low) and rejects 'high'.
         # Only 'low' and 'medium' pass both; the template defaults to xhigh
         # when the field is absent. So anything else here means "send nothing".
-        if not coding and "reasoning_effort" not in payload:
+        if (not coding or self.valves.coding_thinking) and "reasoning_effort" not in payload:
             effort = (self.valves.smart_reasoning_effort or "").strip().lower()
             if effort in ("low", "medium"):
                 payload["reasoning_effort"] = effort
@@ -136,3 +202,4 @@ class Pipe:
                 yield f"\n\n[Auto (Spark) routing error to {label}: {str(e)[:200]}]"
 
         return gen()
+

@@ -1,0 +1,91 @@
+# Proxmox VM (devhub @ 192.168.1.220) overrides: dev stack, no GPU services.
+# Usage:
+#   ./scripts/deploy.sh pve
+# or:
+#   docker compose -f docker-compose.yml -f docker-compose.pve.yml \
+#     --env-file .env.pve up -d
+#
+# vllm-nemotron and vllm-coder stay on the Sparks — this host has no NVIDIA GPU.
+# They're excluded by omitting the `nemotron`/`coder` profiles, not by overriding
+# anything here.
+
+services:
+  # Bound to both the LAN IP and the tailnet address: LAN for local access,
+  # Tailscale for *.devhub.ninja once Route53 points at ${TAILSCALE_IP}.
+  # !override replaces the base 0.0.0.0 binding rather than merging with it
+  # (otherwise Caddy tries to bind both and collides on the port).
+  caddy:
+    # Custom build: caddy-docker-proxy + caddy-dns/route53, so Caddy solves ACME
+    # DNS-01 itself instead of serving a hand-exported ACM cert.
+    # Built from caddy/build/Dockerfile: docker build -t caddy-route53:2.10 caddy/build
+    image: caddy-route53:2.10
+    # This image is built locally and exists in no registry, so `docker compose
+    # pull` would fail on it and abort the pull of every other service.
+    pull_policy: never
+    ports: !override
+      - "${LAN_IP}:80:80"
+      - "${LAN_IP}:443:443"
+      - "${TAILSCALE_IP}:80:80"
+      - "${TAILSCALE_IP}:443:443"
+    # !override because the base mounts caddy/Caddyfile at the same target;
+    # merged lists would give two mounts on /etc/caddy/Caddyfile.
+    # /certs stays mounted so the ACM cert remains available as a fallback.
+    volumes: !override
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./caddy/Caddyfile.pve:/etc/caddy/Caddyfile:ro
+      - ./caddy/certs:/certs:ro
+      - ${VOLUMES_BASE}/caddy-data:/data
+    environment:
+      # Credentials for the DNS-01 challenge (IAM user caddy-dns).
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_REGION: ${AWS_REGION}
+      ACME_EMAIL: ${ACME_EMAIL}
+
+  gitlab:
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+
+  nexus:
+    deploy:
+      resources:
+        limits:
+          memory: 3G
+
+  # Both vLLM endpoints are remote now. host.docker.internal is mapped to
+  # spark-d5dd so existing scrape configs and API URLs that reference it keep
+  # working unchanged — on the Sparks it meant "this host", here it means
+  # "the host that owns the GPU".
+  prometheus:
+    extra_hosts:
+      - "host.docker.internal:192.168.1.94"
+      - "spark-d5dd:192.168.1.94"
+      - "spark-06ad:192.168.1.198"
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  # Auto-unseal via AWS KMS: Vault returns to service on its own after restarts,
+  # VM reboots, and HA failovers instead of needing 3 unseal keys typed by hand.
+  # !override on volumes because the base mounts vault/config.hcl at the same
+  # target; merged lists would give two mounts on /vault/config/config.hcl.
+  vault:
+    volumes: !override
+      - ${VOLUMES_BASE}/vault-data:/vault/data
+      - ./vault/config.pve.hcl:/vault/config/config.hcl:ro
+    environment:
+      VAULT_ADDR: "http://127.0.0.1:8200"
+      AWS_ACCESS_KEY_ID: ${VAULT_AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${VAULT_AWS_SECRET_ACCESS_KEY}
+      AWS_REGION: us-east-1
+
+  openwebui:
+    ports:
+      - "${LAN_IP}:8080:8080"
+    extra_hosts:
+      - "host.docker.internal:192.168.1.94"
+      - "spark-d5dd:192.168.1.94"
+      - "spark-06ad:192.168.1.198"

@@ -46,7 +46,7 @@ services:
   # GitLab CE - Source Control
   # =========================================================================
   gitlab:
-    image: gitlab/gitlab-ce:19.0.2-ce.0
+    image: gitlab/gitlab-ce:19.2.4-ce.0
     container_name: gitlab
     restart: unless-stopped
     profiles: [dev]
@@ -110,7 +110,7 @@ services:
   # GitLab Runner - CI/CD Executor
   # =========================================================================
   gitlab-runner:
-    image: gitlab/gitlab-runner:v19.0.1
+    image: gitlab/gitlab-runner:v19.2.2
     container_name: gitlab-runner
     restart: unless-stopped
     profiles: [dev]
@@ -220,7 +220,7 @@ services:
   # Prometheus - Metrics Collection
   # =========================================================================
   prometheus:
-    image: prom/prometheus:v3.12.0
+    image: prom/prometheus:v3.13.2
     container_name: prometheus
     restart: unless-stopped
     profiles: [monitoring]
@@ -264,7 +264,7 @@ services:
   # Alertmanager - Alert Routing
   # =========================================================================
   alertmanager:
-    image: prom/alertmanager:v0.32.2
+    image: prom/alertmanager:v0.34.0
     container_name: alertmanager
     restart: unless-stopped
     profiles: [monitoring]
@@ -304,7 +304,7 @@ services:
   # Grafana - Metrics Visualization
   # =========================================================================
   grafana:
-    image: grafana/grafana:13.0.2
+    image: grafana/grafana:13.1.3
     container_name: grafana
     restart: unless-stopped
     profiles: [monitoring]
@@ -348,7 +348,7 @@ services:
   # Loki - Log Aggregation
   # =========================================================================
   loki:
-    image: grafana/loki:3.7.2
+    image: grafana/loki:3.7.6
     container_name: loki
     restart: unless-stopped
     profiles: [monitoring]
@@ -377,7 +377,7 @@ services:
   # Promtail - Log Collector
   # =========================================================================
   promtail:
-    image: grafana/promtail:3.6.8
+    image: grafana/promtail:3.6.11
     container_name: promtail
     restart: unless-stopped
     profiles: [monitoring]
@@ -458,7 +458,7 @@ services:
   # Vault - Secret Management
   # =========================================================================
   vault:
-    image: hashicorp/vault:2.0.2
+    image: hashicorp/vault:2.0.4
     container_name: vault
     restart: unless-stopped
     profiles: [security]
@@ -497,7 +497,7 @@ services:
   # Portainer - Container Management
   # =========================================================================
   portainer:
-    image: portainer/portainer-ce:2.39.3
+    image: portainer/portainer-ce:2.39.6
     container_name: portainer
     restart: unless-stopped
     profiles: [infra]
@@ -637,6 +637,8 @@ services:
   # Replaces vllm-nemotron on spark-d5dd. Both are profile-gated and both bind
   # :8001, so exactly one may run at a time — that is deliberate: rolling back
   # is `COMPOSE_PROFILES=nemotron` instead of `qwen38`, with no file edits.
+  # Since 2026-09-02 this same service also runs on spark-06ad (profile `qwen38`
+  # there too, replacing vllm-qwen36), so both Sparks serve the identical model.
   vllm-qwen38:
     # 26.04, matching vllm-coder: spark-d5dd was upgraded to driver 580.159.03,
     # the version whose CUDA forward-compat 26.03 rejects (see vllm-coder below).
@@ -655,6 +657,7 @@ services:
       VLLM_API_KEY: ${VLLM_API_KEY}
     volumes:
       - ./scripts/vllm/start-qwen38.sh:/workspace/start.sh:ro
+      - ./vllm-templates/qwen38-chat-template.jinja:/workspace/chat-template.jinja:ro
       - ${HF_CACHE_DIR}:/root/.cache/huggingface
     command: bash /workspace/start.sh
     deploy:
@@ -671,6 +674,40 @@ services:
       homepage.icon: qwen
       homepage.href: "http://${VLLM_QWEN38_HREF_HOST:-localhost}:${VLLM_QWEN38_PORT:-8001}"
       homepage.description: "vLLM serving ${VLLM_QWEN38_MODEL:-}"
+
+  # Replaces vllm-qwen38 on spark-d5dd. Profile-gated and binds :8001 same as
+  # qwen38/nemotron above — exactly one of the three may run at a time.
+  # Rollback: COMPOSE_PROFILES=qwen38, no file edits.
+  vllm-qwen35:
+    image: nvcr.io/nvidia/vllm:26.04-py3
+    container_name: vllm-qwen35
+    restart: unless-stopped
+    profiles: [qwen35]
+    network_mode: host
+    ipc: host
+    shm_size: "10.24g"
+    environment:
+      QWEN35_MODEL: ${VLLM_QWEN35_MODEL}
+      QWEN35_PORT: ${VLLM_QWEN35_PORT:-8001}
+      VLLM_API_KEY: ${VLLM_API_KEY}
+    volumes:
+      - ./scripts/vllm/start-qwen35.sh:/workspace/start.sh:ro
+      - ${HF_CACHE_DIR}:/root/.cache/huggingface
+    command: bash /workspace/start.sh
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      homepage.group: Inference
+      homepage.name: Qwen3.5-122B-A10B
+      homepage.icon: qwen
+      homepage.href: "http://${VLLM_QWEN35_HREF_HOST:-localhost}:${VLLM_QWEN35_PORT:-8001}"
+      homepage.description: "vLLM serving ${VLLM_QWEN35_MODEL:-}"
 
   vllm-coder:
     # 26.04, not 26.03: spark-06ad runs driver 580.159.03, which 26.03's CUDA
@@ -705,6 +742,77 @@ services:
       homepage.icon: qwen
       homepage.href: "http://${VLLM_CODER_HREF_HOST:-localhost}:${VLLM_CODER_PORT:-8001}"
       homepage.description: "vLLM serving ${VLLM_CODER_MODEL:-}"
+
+  # Replaces vllm-coder on spark-06ad. Profile-gated, binds :8001 same as
+  # coder above — exactly one of the two may run at a time.
+  # Rollback: COMPOSE_PROFILES=coder, no file edits.
+  vllm-qwen36:
+    image: nvcr.io/nvidia/vllm:26.04-py3
+    container_name: vllm-qwen36
+    restart: unless-stopped
+    profiles: [qwen36]
+    network_mode: host
+    ipc: host
+    shm_size: "10.24g"
+    environment:
+      QWEN36_MODEL: ${VLLM_QWEN36_MODEL}
+      QWEN36_PORT: ${VLLM_QWEN36_PORT:-8001}
+      VLLM_API_KEY: ${VLLM_API_KEY}
+    volumes:
+      - ./scripts/vllm/start-qwen36.sh:/workspace/start.sh:ro
+      - ${HF_CACHE_DIR}:/root/.cache/huggingface
+    command: bash /workspace/start.sh
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      homepage.group: Inference
+      homepage.name: Qwen3.6-35B-A3B
+      homepage.icon: qwen
+      homepage.href: "http://${VLLM_QWEN36_HREF_HOST:-localhost}:${VLLM_QWEN36_PORT:-8001}"
+      homepage.description: "vLLM serving ${VLLM_QWEN36_MODEL:-}"
+
+  # openai/gpt-oss-120b — the spark-d5dd fast lane since 2026-09-15, replacing
+  # vllm-qwen38 there (qwen38 remains the rollback profile on d5dd). Same
+  # host-neutral pattern as the profiles above: per-host values live in
+  # .env.spark-*, the script explains every flag. Binds :8001 like the others,
+  # so exactly one of {gptoss, qwen38, nemotron, qwen35, qwen36} may run at a
+  # time. Rollback: COMPOSE_PROFILES=qwen38, no file edits.
+  vllm-gptoss:
+    image: nvcr.io/nvidia/vllm:26.04-py3
+    container_name: vllm-gptoss
+    restart: unless-stopped
+    profiles: [gptoss]
+    network_mode: host
+    ipc: host
+    shm_size: "10.24g"
+    environment:
+      GPTOSS_MODEL: ${VLLM_GPTOSS_MODEL}
+      GPTOSS_PORT: ${VLLM_GPTOSS_PORT:-8001}
+      VLLM_API_KEY: ${VLLM_API_KEY}
+    volumes:
+      - ./scripts/vllm/start-gptoss.sh:/workspace/start.sh:ro
+      - ${HF_CACHE_DIR}:/root/.cache/huggingface
+    command: bash /workspace/start.sh
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      homepage.group: Inference
+      homepage.name: gpt-oss-120b
+      homepage.icon: openai
+      homepage.href: "http://${VLLM_GPTOSS_HREF_HOST:-localhost}:${VLLM_GPTOSS_PORT:-8001}"
+      homepage.description: "vLLM serving ${VLLM_GPTOSS_MODEL:-}"
 
   # =========================================================================
   # OpenWebUI - Chat frontend for the vLLM endpoints
