@@ -675,6 +675,52 @@ services:
       homepage.href: "http://${VLLM_QWEN38_HREF_HOST:-localhost}:${VLLM_QWEN38_PORT:-8001}"
       homepage.description: "vLLM serving ${VLLM_QWEN38_MODEL:-}"
 
+  # Same model + start script as vllm-qwen38, drafted by DFlash2 instead of MTP
+  # (see the QWEN38_SPEC_CONFIG note in start-qwen38.sh for the 2026-10-08
+  # numbers). Active on spark-06ad; rollback is COMPOSE_PROFILES=qwen38.
+  # Binds :8001, so it and vllm-qwen38 are mutually exclusive.
+  #   - vllm/vllm-openai:v0.31.0: DFlash needs vLLM >= 0.28 and the newest
+  #     nvcr image (26.08) is 0.27.1. CUDA 13.0.2 runs on the 580.159 driver
+  #     without a compat lib (verified on d5dd).
+  #   - entrypoint override: this image's entrypoint is `vllm serve`, so the
+  #     start script must be run through bash explicitly.
+  #   - the drafter (incoai/Qwen3.8-27B-DFlash2, 3.6 GB) must already be in
+  #     HF_CACHE_DIR; on 06ad the hub download fails with xet 416 errors, so
+  #     it was copied from d5dd.
+  vllm-qwen38-dflash:
+    image: vllm/vllm-openai:v0.31.0
+    container_name: vllm-qwen38-dflash
+    restart: unless-stopped
+    profiles: [qwen38-dflash]
+    network_mode: host
+    ipc: host
+    shm_size: "10.24g"
+    environment:
+      QWEN38_MODEL: ${VLLM_QWEN38_MODEL}
+      QWEN38_PORT: ${VLLM_QWEN38_PORT:-8001}
+      QWEN38_SPEC_CONFIG: '{"method":"dflash","model":"incoai/Qwen3.8-27B-DFlash2","num_speculative_tokens":7}'
+      VLLM_API_KEY: ${VLLM_API_KEY}
+    volumes:
+      - ./scripts/vllm/start-qwen38.sh:/workspace/start.sh:ro
+      - ./vllm-templates/qwen38-chat-template.jinja:/workspace/chat-template.jinja:ro
+      - ${HF_CACHE_DIR}:/root/.cache/huggingface
+    entrypoint: ["bash"]
+    command: ["/workspace/start.sh"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      homepage.group: Inference
+      homepage.name: Qwen3.8-27B (DFlash2)
+      homepage.icon: qwen
+      homepage.href: "http://${VLLM_QWEN38_HREF_HOST:-localhost}:${VLLM_QWEN38_PORT:-8001}"
+      homepage.description: "vLLM serving ${VLLM_QWEN38_MODEL:-} + DFlash2 drafter"
+
   # Replaces vllm-qwen38 on spark-d5dd. Profile-gated and binds :8001 same as
   # qwen38/nemotron above — exactly one of the three may run at a time.
   # Rollback: COMPOSE_PROFILES=qwen38, no file edits.

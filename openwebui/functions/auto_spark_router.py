@@ -1,9 +1,20 @@
 """
 title: Auto (Spark) Router
 author: local
-version: 0.7.0
+version: 0.8.0
 license: MIT
-description: One model that auto-routes each turn between the two Spark vLLM lanes (coding -> Qwen3.8-27B on spark-06ad, everything else -> gpt-oss-120b on spark-d5dd). Streams the chosen lane's reply.
+description: One model that auto-routes each turn between the two Spark vLLM lanes (coding -> spark-06ad, everything else -> spark-d5dd; both serve Qwen3.8-27B-FP8 drafted by DFlash2). Streams the chosen lane's reply.
+
+2026-10-08: BOTH SPARKS SERVE THE SAME MODEL AGAIN — Qwen/Qwen3.8-27B-FP8
+with the DFlash2 block-diffusion drafter (compose profile `qwen38-dflash`,
+vllm/vllm-openai:v0.31.0). Measured against the old MTP drafter on the same
+engine: +37% on reasoning prose (13.2 -> 18.1 tok/s), +55% on code
+(21.9 -> 34.0), refactor task 125/125 in 107-120 s (was 202 s), 4-file task
+104 and 103/104 — quality unchanged. gpt-oss-120b is retired from d5dd, so
+smart_model is back to the 27B and the keyword heuristic below is once more
+a pure LOAD SPLIT (same model, same quality on either box). reasoning_effort
+still goes out top-level at 'low', which this deployment honours. Rollback:
+d5dd to profile `gptoss` and smart_model back to openai/gpt-oss-120b.
 
 2026-09-15: SMART LANE IS NOW openai/gpt-oss-120b on spark-d5dd (compose
 profile `gptoss`, replacing qwen38 there). Same-day model-bench comparison:
@@ -41,18 +52,17 @@ writeup: see project memory / deploy.sh comment on the spark-d5dd target.
 Don't re-attempt this swap without re-running that test against whatever
 quant is being considered.
 
-  fast  (spark-06ad) Qwen3.8-27B-FP8       27B dense — SWE-bench Pro 61.7
+  fast  (spark-06ad) Qwen3.8-27B-FP8       27B dense + DFlash2 drafter (since 2026-10-08)
         endpoint http://100.102.222.96:8001/v1/chat/completions
         (2026-08-18 → 09-02 this lane was Qwen3.6-35B-A3B-FP8, 35B MoE ~3B
          active; that profile `qwen36` is kept on 06ad as a rollback)
-  smart (spark-d5dd) openai/gpt-oss-120b   117B MoE, 5.1B active — ~37 tok/s
+  smart (spark-d5dd) Qwen3.8-27B-FP8       27B dense + DFlash2 drafter (since 2026-10-08)
         endpoint http://100.108.158.44:8001/v1/chat/completions
-        (2026-08-19 → 09-15 this lane was Qwen3.8-27B-FP8; that profile
-         `qwen38` is kept on d5dd as the rollback)
+        (2026-09-15 → 10-08 this lane was openai/gpt-oss-120b; that
+         profile `gptoss` is kept on d5dd as the rollback)
 
-Since 2026-09-15 the lanes differ again (see the note at the top), so the
-keyword heuristic below is a quality/speed choice: code to the 27B, the rest
-to gpt-oss. It is still keyword-based rather than round-robin so a coding
+Since 2026-10-08 both lanes serve the same model (see the note at the top),
+so the keyword heuristic below only splits load. It is still keyword-based rather than round-robin so a coding
 session tends to land on one box and benefit from that box's prefix cache.
 """
 import json
@@ -72,7 +82,7 @@ OPENAI_PASSTHROUGH = (
 class Pipe:
     class Valves(BaseModel):
         smart_url: str = Field(default="http://100.108.158.44:8001/v1/chat/completions", description="Smart lane (spark-d5dd) chat-completions URL.")
-        smart_model: str = Field(default="openai/gpt-oss-120b", description="Smart lane model id — what spark-d5dd's vLLM serves. Since 2026-09-15 that is openai/gpt-oss-120b (compose profile `gptoss`): ~37 tok/s vs the 27B's ~19.5, 125/125 on model-bench's refactor task in 21 s, 88-104/104 on the 4-file task across three runs (the 27B is 103-104 every time, which is why the CODING lane stays on the 27B). Rollback if d5dd goes back to profile `qwen38`: Qwen/Qwen3.8-27B-FP8. (2026-08-18: the Qwen3.5-122B-A10B-NVFP4 swap was disqualified for generation instability — see module docstring.)")
+        smart_model: str = Field(default="Qwen/Qwen3.8-27B-FP8", description="Smart lane model id — what spark-d5dd's vLLM serves. Since 2026-10-08 that is Qwen/Qwen3.8-27B-FP8 with the DFlash2 drafter (compose profile `qwen38-dflash`), the same deployment as 06ad. Rollback if d5dd goes back to profile `gptoss`: openai/gpt-oss-120b. (2026-08-18: the Qwen3.5-122B-A10B-NVFP4 swap was disqualified for generation instability — see module docstring.)")
         smart_reasoning_effort: str = Field(default="low", description="reasoning_effort for the smart lane, sent TOP-LEVEL (which is what gpt-oss requires; chat_template_kwargs is not honoured for it). Only 'low' and 'medium' are passed through; anything else omits the field. For gpt-oss-120b: low = 21 s on the refactor task and 92/104 on the 4-file task, medium = 104 and 88 across two runs — medium reasons ~2x longer for a coverage gain that is not consistent. NEVER 'high': it reasoned past a 32k-token cap with zero content. (When the lane was Qwen3.8-27B this valve also kept it off its xhigh default.) Callers may override per request.")
         coding_thinking: bool = Field(default=True, description="Thinking ON for the coding lane. Set 2026-08-24 from ~/projects/model-bench (290 hidden tests): thinking at reasoning_effort=low beat thinking-off 88/90 vs 26/90 on a spec-dense task and 104/104 vs 3/104 on a multi-file one, tied 40/40 on bug-fixing and within noise on single-file modules. Cost is latency: coding turns run roughly 1.5-6x longer. Set False to restore the pre-2026-08-24 snappy default.")
         coder_url: str = Field(default="http://100.102.222.96:8001/v1/chat/completions", description="Fast lane (spark-06ad) chat-completions URL. Since 2026-09-02 06ad serves the same Qwen3.8-27B-FP8 as d5dd, so this lane is a load split, not a different model. If 06ad is handed back to video duty (vllm-qwen38 stopped), set this to the smart lane URL http://100.108.158.44:8001/v1/chat/completions so coding turns keep working.")

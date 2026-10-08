@@ -90,9 +90,26 @@
 #     it. Lossless either way (MTP is exact under verification); the only
 #     risk is wasted draft compute if acceptance drops. Revert to 3 if this
 #     doesn't clearly help, since this script is shared with spark-06ad.
+#
+#   - QWEN38_SPEC_CONFIG overrides the speculative config (2026-10-08). Unset,
+#     it is the MTP block above, so the `qwen38` profile is unchanged. The
+#     `qwen38-dflash` profile sets it to the DFlash2 block-diffusion drafter
+#     (incoai/Qwen3.8-27B-DFlash2, 7 drafts), measured on d5dd against MTP5
+#     on the same vLLM 0.31.0 with this FP8 checkpoint: +37% reasoning prose
+#     (13.2 -> 18.1 tok/s), +55% code (21.9 -> 34.0), task 11 ~1.6x; quality
+#     intact (task 11 125/125, task 5 104 + 103/104). DFlash needs vLLM
+#     >= 0.28 — the 26.04 image this profile's sibling uses cannot run it.
+#     Kept as a variable, not a ${:-} default, because the JSON's own braces
+#     would close the parameter expansion early.
 set -e
 
+SPEC_CONFIG="${QWEN38_SPEC_CONFIG:-}"
+if [ -z "$SPEC_CONFIG" ]; then
+    SPEC_CONFIG='{"method":"mtp","num_speculative_tokens":4}'
+fi
+
 echo "[qwen38] Serving ${QWEN38_MODEL} on port ${QWEN38_PORT:-8001}..."
+echo "[qwen38] Speculative config: ${SPEC_CONFIG}"
 # --chat-template: the model's own default resolves an omitted reasoning_effort
 # to 'xhigh', which reasons essentially unboundedly (see 2026-08-19 postmortem —
 # 3 attempts, hours of wall-clock, zero output, on a Pac-Man build). This is a
@@ -121,6 +138,6 @@ exec vllm serve "${QWEN38_MODEL}" \
     --enable-auto-tool-choice \
     --tool-call-parser qwen3_coder \
     --enable-prefix-caching \
-    --speculative-config '{"method":"mtp","num_speculative_tokens":4}' \
+    --speculative-config "${SPEC_CONFIG}" \
     --chat-template /workspace/chat-template.jinja \
     --api-key "${VLLM_API_KEY}"

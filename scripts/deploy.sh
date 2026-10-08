@@ -67,7 +67,12 @@ case "$TARGET" in
     # Runs at 0.70 GPU-memory-utilization, not 0.85 — see start-gptoss.sh.
     # Rollback to the 27B on this host: swap `gptoss` for `qwen38`, then
     # repoint the router's smart_model valve back to Qwen/Qwen3.8-27B-FP8.
-    PROFILES="gptoss"
+    #
+    # 2026-10-08: both Sparks now serve the same lane — the FP8 27B drafted by
+    # DFlash2 (`qwen38-dflash`, see the 06ad entry below). gpt-oss is retired
+    # from this host; rollback: swap back to `gptoss` and repoint the router's
+    # smart_model valve to openai/gpt-oss-120b.
+    PROFILES="qwen38-dflash"
     SSH_TARGET=""                                          # run locally on spark-d5dd
     REMOTE_DIR="$REPO_ROOT"
     ;;
@@ -80,7 +85,10 @@ case "$TARGET" in
     # VLLM_QWEN38_* vars in .env.spark-06ad are per-host.
     # Rollback to Qwen3.6-35B-A3B: swap `qwen38` for `qwen36`; to Coder-Next:
     # `coder`. Only one of the three may run at a time — all bind :8001.
-    PROFILES="qwen38"
+    # 2026-10-08: same FP8 27B, drafted by DFlash2 (vllm-qwen38-dflash) —
+    # ~1.4-1.6x decode at unchanged quality. Rollback to MTP: `qwen38`. Stop
+    # the old container first when switching: both bind :8001.
+    PROFILES="qwen38-dflash"
     SSH_TARGET="spark-06ad"                                # plain ssh as $USER
     REMOTE_DIR="/home/tforrester/project-4-workspace"
     ;;
