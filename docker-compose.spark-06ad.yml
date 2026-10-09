@@ -3,8 +3,17 @@
 #   docker compose -f docker-compose.yml -f docker-compose.spark-06ad.yml \
 #     --env-file .env.spark-06ad --profile coder up -d
 #
-# Currently no overrides are needed — the base vllm-coder definition works as-is.
 # This file exists so the deploy.sh dispatch table is symmetric with spark-d5dd
 # and so future tweaks have an obvious home.
 
-services: {}
+services:
+  # 2026-10-09: caddy, homepage and watchtower run on devhub (pve target); all
+  # *.devhub.ninja names resolve there. The base file gives them no profile, so
+  # every Spark deploy used to start idle copies here. Parking them behind a
+  # profile nothing enables keeps this host GPU-only.
+  caddy:
+    profiles: ["devhub-only"]
+  homepage:
+    profiles: ["devhub-only"]
+  watchtower:
+    profiles: ["devhub-only"]
