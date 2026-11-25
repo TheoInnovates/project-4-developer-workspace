@@ -1,6 +1,7 @@
 #!/bin/bash
-# Serve openai/gpt-oss-120b on a GB10 Spark. Deployed on spark-d5dd 2026-09-15,
-# replacing the qwen38 profile there (qwen38 stays as the rollback profile).
+# Serve openai/gpt-oss-120b on a GB10 Spark. Host-neutral. Served on spark-d5dd
+# 2026-09-15 -> 10-08 (vLLM 0.19, nvcr 26.04 image); on spark-06ad since
+# 2026-11-06 (vLLM 0.31, vllm/vllm-openai:v0.31.0), replacing Muse Glimmer there.
 # Chosen from a same-day model-bench comparison (~/projects/model-bench,
 # tasks 5 + 11) as the fast lane: ~37 tok/s vs the 27B's ~19.5, 125/125 on
 # the refactor task in 21 s at low effort, 88-104/104 on the 4-file task
@@ -8,8 +9,13 @@
 # spec-coverage consistency for 3.6x wall-clock; see project memory).
 #
 #   - 117B total / 5.1B active MoE, MXFP4 native, 65 GB on disk. Fits one
-#     Spark; the pinned nvcr 26.04 image (vLLM 0.19.0) registers
-#     GptOssForCausalLM, no image bump needed.
+#     Spark. The HF repo's 130 GB is original/ duplicating the checkpoint.
+#
+#   - GPTOSS_MOE_BACKEND (default auto) passes through to --moe-backend so a
+#     kernel A/B is an env change. Every community 55-63 tok/s report on a GB10
+#     forces a real MXFP4 path (marlin on patched vLLM 0.17, flashinfer CUTLASS
+#     on eugr's build); we measured ~37 on stock 0.19. VLLM_MXFP4_BACKEND from
+#     those recipes does NOT exist in 0.31 and would be silently ignored.
 #
 #   - gpu-memory-utilization 0.70, NOT the 0.85 the qwen38 profile uses. This
 #     is unified memory: vLLM's KV pool is committed up front and comes out of
@@ -24,12 +30,17 @@
 #     27B). A real limit for the biggest repo contexts — route those to the
 #     27B lane.
 #
-#   - NO --reasoning-parser and NO tool-call parser flags. vLLM renders the
-#     harmony format natively for this model: reasoning comes back in the
-#     message field `reasoning` (NOT `reasoning_content`), content is clean,
-#     finish_reason=stop. Verified with a real call before the benchmark.
-#     Adding --reasoning-parser qwen3 here would be the content:null landmine
-#     documented in start-qwen38.sh.
+#   - --tool-call-parser openai + --enable-auto-tool-choice are REQUIRED for
+#     tools. Without them the model emits a real call (stop_reason 200012 =
+#     harmony <|call|>) and vLLM silently drops it: finish=stop, no tool_calls,
+#     content null. Plain chat looks perfectly healthy, so it hides until an
+#     agent client tries to use a tool (found 2026-11-06).
+#
+#   - NO --reasoning-parser. vLLM splits the harmony channels natively:
+#     reasoning comes back in the message field `reasoning` (NOT
+#     `reasoning_content`), content is clean, finish_reason=stop. Community
+#     recipes add openai_gptoss, one reports it causing content:null. Adding
+#     --reasoning-parser qwen3 here would be the landmine in start-qwen38.sh.
 #
 #   - reasoning_effort is a TOP-LEVEL request field (low|medium|high) that
 #     vLLM folds into the harmony system prompt; chat_template_kwargs is not
@@ -54,4 +65,7 @@ exec vllm serve "${GPTOSS_MODEL}" \
     --tensor-parallel-size 1 \
     --gpu-memory-utilization 0.70 \
     --max-model-len 131072 \
+    --moe-backend "${GPTOSS_MOE_BACKEND:-auto}" \
+    --enable-auto-tool-choice \
+    --tool-call-parser openai \
     --api-key "${VLLM_API_KEY}"

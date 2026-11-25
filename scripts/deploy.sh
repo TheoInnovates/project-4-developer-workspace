@@ -3,8 +3,8 @@
 #
 # Usage:
 #   ./scripts/deploy.sh pve            # Proxmox VM: dev stack, no GPU services
-#   ./scripts/deploy.sh spark-d5dd     # Spark 1: Qwen3.8-27B vLLM only (GPU)
-#   ./scripts/deploy.sh spark-06ad     # Spark 2: Qwen3.8-27B vLLM only (GPU)
+#   ./scripts/deploy.sh spark-d5dd     # Spark 1: Muse Glimmer 30B vLLM only (GPU)
+#   ./scripts/deploy.sh spark-06ad     # Spark 2: Qwen3.8-27B + DFlash2 vLLM only (GPU)
 #   ./scripts/deploy.sh devstack       # Legacy: OCI cloud (Tailscale)
 #
 # The target argument picks the env file, overlay, and COMPOSE_PROFILES.
@@ -72,7 +72,13 @@ case "$TARGET" in
     # DFlash2 (`qwen38-dflash`, see the 06ad entry below). gpt-oss is retired
     # from this host; rollback: swap back to `gptoss` and repoint the router's
     # smart_model valve to openai/gpt-oss-120b.
-    PROFILES="qwen38-dflash"
+    #
+    # 2026-10-19: both Sparks switched to Meta's Muse Glimmer 30B (`muse`, see
+    # start-muse.sh) after model-bench at reasoning_strength=medium: 591/601
+    # single-shot in ~55 min (27B 596 / 104 min), agentic 228/229 in 22.6 min
+    # (27B no-think 220 / 40.1 min), 262k context verified to 255k. Rollback:
+    # swap back to `qwen38-dflash`, stop vllm-muse first (both bind :8001).
+    PROFILES="muse"
     SSH_TARGET=""                                          # run locally on spark-d5dd
     REMOTE_DIR="$REPO_ROOT"
     ;;
@@ -88,6 +94,15 @@ case "$TARGET" in
     # 2026-10-08: same FP8 27B, drafted by DFlash2 (vllm-qwen38-dflash) —
     # ~1.4-1.6x decode at unchanged quality. Rollback to MTP: `qwen38`. Stop
     # the old container first when switching: both bind :8001.
+    # 2026-10-18: Muse Glimmer 30B test, kept; 2026-10-19 made permanent on
+    # both hosts (see the spark-d5dd entry). Rollback: `qwen38-dflash`.
+    # 2026-11-06: openai/gpt-oss-120b. Rollback: `muse` (stop vllm-gptoss first;
+    # both bind :8001).
+    # 2026-11-20: Ricursive Ripple-65B Preview NVFP4. Rollback: `gptoss` (stop
+    # vllm-ripple first; both bind :8001).
+    # 2026-11-20 (later): Theo retired Ripple the same day ("do not bring Ripple
+    # back up"); 06ad serves the 27B + DFlash2 again. vllm-ripple and
+    # vllm-gptoss containers are stopped, not removed.
     PROFILES="qwen38-dflash"
     SSH_TARGET="spark-06ad"                                # plain ssh as $USER
     REMOTE_DIR="/home/tforrester/project-4-workspace"

@@ -94,7 +94,8 @@
 #   - QWEN38_SPEC_CONFIG overrides the speculative config (2026-10-08). Unset,
 #     it is the MTP block above, so the `qwen38` profile is unchanged. The
 #     `qwen38-dflash` profile sets it to the DFlash2 block-diffusion drafter
-#     (incoai/Qwen3.8-27B-DFlash2, 7 drafts), measured on d5dd against MTP5
+#     (incoai/Qwen3.8-27B-DFlash2; draft count lives in docker-compose.yml —
+#     7 for the numbers below), measured on d5dd against MTP5
 #     on the same vLLM 0.31.0 with this FP8 checkpoint: +37% reasoning prose
 #     (13.2 -> 18.1 tok/s), +55% code (21.9 -> 34.0), task 11 ~1.6x; quality
 #     intact (task 11 125/125, task 5 104 + 103/104). DFlash needs vLLM

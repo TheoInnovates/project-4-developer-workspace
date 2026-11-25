@@ -687,6 +687,16 @@ services:
   #   - the drafter (incoai/Qwen3.8-27B-DFlash2, 3.6 GB) must already be in
   #     HF_CACHE_DIR; on 06ad the hub download fails with xet 416 errors, so
   #     it was copied from d5dd.
+  #   - 10 drafts, not the drafter's trained block of 7 (2026-10-17 sweep on
+  #     d5dd): positions 8-10 are still accepted 60-80% on code, so task 11
+  #     ran ~21% faster end-to-end (38.1 -> 46.8 tok/s) with prose unchanged.
+  #     Task 5 at 10 (2026-10-18): 98, 104, 104.
+  #   - NOT 12. It was faster again (task 11 +31%), but task 5 broke in 3 of 4
+  #     runs on 2026-10-18 (32, 104, 44, 36), a different gross bug each time
+  #     (missing '*' token, undefined helper, wrong parse). The FP8 27B scored
+  #     103-104 in 7 of 7 earlier runs. Verification should make draft count
+  #     lossless, but on this vLLM/drafter it measurably isn't at 12 —
+  #     re-test task 5 x4 before ever raising this again.
   vllm-qwen38-dflash:
     image: vllm/vllm-openai:v0.31.0
     container_name: vllm-qwen38-dflash
@@ -698,7 +708,12 @@ services:
     environment:
       QWEN38_MODEL: ${VLLM_QWEN38_MODEL}
       QWEN38_PORT: ${VLLM_QWEN38_PORT:-8001}
-      QWEN38_SPEC_CONFIG: '{"method":"dflash","model":"incoai/Qwen3.8-27B-DFlash2","num_speculative_tokens":7}'
+      QWEN38_SPEC_CONFIG: '{"method":"dflash","model":"incoai/Qwen3.8-27B-DFlash2","num_speculative_tokens":10}'
+      # Boot without touching the HF hub: on 2026-10-18 transformers' processor
+      # setup (list_repo_tree) hung in socket connect with no timeout, stalling
+      # d5dd's boot for 20+ min before the engine even started. Model and
+      # drafter are already in HF_CACHE_DIR; unset this to pull a new revision.
+      HF_HUB_OFFLINE: "1"
       VLLM_API_KEY: ${VLLM_API_KEY}
     volumes:
       - ./scripts/vllm/start-qwen38.sh:/workspace/start.sh:ro
@@ -720,6 +735,45 @@ services:
       homepage.icon: qwen
       homepage.href: "http://${VLLM_QWEN38_HREF_HOST:-localhost}:${VLLM_QWEN38_PORT:-8001}"
       homepage.description: "vLLM serving ${VLLM_QWEN38_MODEL:-} + DFlash2 drafter"
+
+  # 2026-10-18 TEST: Meta's Muse Glimmer 30B on spark-06ad, a non-Chinese
+  # candidate for the coding lane (see scripts/vllm/start-muse.sh). Binds :8001
+  # like qwen38-dflash — stop that container first. Rollback: COMPOSE_PROFILES=
+  # qwen38-dflash. Weights were downloaded on d5dd and rsync'd (HF xet fails on 06ad).
+  vllm-muse:
+    image: vllm/vllm-openai:v0.31.0
+    container_name: vllm-muse
+    restart: unless-stopped
+    profiles: [muse]
+    network_mode: host
+    ipc: host
+    shm_size: "10.24g"
+    environment:
+      MUSE_MODEL: meta-models/Muse-Glimmer-30B
+      MUSE_PORT: ${VLLM_QWEN38_PORT:-8001}
+      # 2026-10-19 extended-context test: 262144 past the validated 131072.
+      MUSE_MAX_MODEL_LEN: "262144"
+      VLLM_ALLOW_LONG_MAX_MODEL_LEN: "1"
+      MUSE_HF_OVERRIDES: '{"text_config":{"max_position_embeddings":262144}}'
+      # Local copy of the drafter with max_position_embeddings 262144 (see
+      # start-muse.sh); lives in HF_CACHE_DIR/local on 06ad, not in the hub cache.
+      MUSE_DRAFTER: /root/.cache/huggingface/local/Muse-Glimmer-30B-assistant-262k
+      HF_HUB_OFFLINE: "1"
+      VLLM_API_KEY: ${VLLM_API_KEY}
+    volumes:
+      - ./scripts/vllm/start-muse.sh:/workspace/start.sh:ro
+      - ${HF_CACHE_DIR}:/root/.cache/huggingface
+    entrypoint: ["bash"]
+    command: ["/workspace/start.sh"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
 
   # Replaces vllm-qwen38 on spark-d5dd. Profile-gated and binds :8001 same as
   # qwen38/nemotron above — exactly one of the three may run at a time.
@@ -823,14 +877,12 @@ services:
       homepage.href: "http://${VLLM_QWEN36_HREF_HOST:-localhost}:${VLLM_QWEN36_PORT:-8001}"
       homepage.description: "vLLM serving ${VLLM_QWEN36_MODEL:-}"
 
-  # openai/gpt-oss-120b — the spark-d5dd fast lane since 2026-09-15, replacing
-  # vllm-qwen38 there (qwen38 remains the rollback profile on d5dd). Same
-  # host-neutral pattern as the profiles above: per-host values live in
-  # .env.spark-*, the script explains every flag. Binds :8001 like the others,
-  # so exactly one of {gptoss, qwen38, nemotron, qwen35, qwen36} may run at a
-  # time. Rollback: COMPOSE_PROFILES=qwen38, no file edits.
+  # openai/gpt-oss-120b — spark-06ad since 2026-11-06 (spark-d5dd fast lane
+  # 2026-09-15 -> 10-08). Same host-neutral pattern as the profiles above:
+  # per-host values live in .env.spark-*, the script explains every flag. Binds
+  # :8001 like the others, so stop the current model's container first.
   vllm-gptoss:
-    image: nvcr.io/nvidia/vllm:26.04-py3
+    image: vllm/vllm-openai:v0.31.0
     container_name: vllm-gptoss
     restart: unless-stopped
     profiles: [gptoss]
@@ -840,11 +892,14 @@ services:
     environment:
       GPTOSS_MODEL: ${VLLM_GPTOSS_MODEL}
       GPTOSS_PORT: ${VLLM_GPTOSS_PORT:-8001}
+      GPTOSS_MOE_BACKEND: ${VLLM_GPTOSS_MOE_BACKEND:-auto}
+      HF_HUB_OFFLINE: "1"
       VLLM_API_KEY: ${VLLM_API_KEY}
     volumes:
       - ./scripts/vllm/start-gptoss.sh:/workspace/start.sh:ro
       - ${HF_CACHE_DIR}:/root/.cache/huggingface
-    command: bash /workspace/start.sh
+    entrypoint: ["bash"]
+    command: ["/workspace/start.sh"]
     deploy:
       resources:
         reservations:
@@ -859,6 +914,43 @@ services:
       homepage.icon: openai
       homepage.href: "http://${VLLM_GPTOSS_HREF_HOST:-localhost}:${VLLM_GPTOSS_PORT:-8001}"
       homepage.description: "vLLM serving ${VLLM_GPTOSS_MODEL:-}"
+
+  # 2026-11-20: Ricursive Ripple-65B Preview (NVFP4 + DFlash2 drafter) on
+  # spark-06ad, replacing gpt-oss-120b. Needs v0.34.0 (first release that can
+  # load the model) — the other services stay on v0.31.0 on purpose. Binds :8001
+  # like every other vllm-* service: exactly one may run at a time. Every flag
+  # is explained in scripts/vllm/start-ripple.sh. Rollback: profile `gptoss`.
+  vllm-ripple:
+    image: vllm/vllm-openai:v0.34.0
+    container_name: vllm-ripple
+    restart: unless-stopped
+    profiles: [ripple]
+    network_mode: host
+    ipc: host
+    shm_size: "10.24g"
+    environment:
+      RIPPLE_MODEL: ${VLLM_RIPPLE_MODEL:-ricursiveAI/Ripple-65B-Preview-NVFP4}
+      RIPPLE_PORT: ${VLLM_RIPPLE_PORT:-8001}
+      RIPPLE_DRAFTER: ${VLLM_RIPPLE_DRAFTER:-ricursiveAI/Ripple-65B-Preview-DFlash2}
+      RIPPLE_DRAFTS: ${VLLM_RIPPLE_DRAFTS:-7}
+      RIPPLE_GPU_UTIL: ${VLLM_RIPPLE_GPU_UTIL:-0.85}
+      RIPPLE_MAX_MODEL_LEN: ${VLLM_RIPPLE_MAX_MODEL_LEN:-131072}
+      HF_HUB_OFFLINE: "1"
+      VLLM_API_KEY: ${VLLM_API_KEY}
+    volumes:
+      - ./scripts/vllm/start-ripple.sh:/workspace/start.sh:ro
+      - ${HF_CACHE_DIR}:/root/.cache/huggingface
+    entrypoint: ["bash"]
+    command: ["/workspace/start.sh"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
 
   # =========================================================================
   # OpenWebUI - Chat frontend for the vLLM endpoints
