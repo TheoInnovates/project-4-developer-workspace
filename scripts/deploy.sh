@@ -4,7 +4,7 @@
 # Usage:
 #   ./scripts/deploy.sh pve            # Proxmox VM: dev stack, no GPU services
 #   ./scripts/deploy.sh spark-d5dd     # Spark 1: Muse Glimmer 30B vLLM only (GPU)
-#   ./scripts/deploy.sh spark-06ad     # Spark 2: Qwen3.8-27B + DFlash2 vLLM only (GPU)
+#   ./scripts/deploy.sh spark-06ad     # Spark 2: gpt-oss-120b vLLM only (GPU)
 #   ./scripts/deploy.sh devstack       # Legacy: OCI cloud (Tailscale)
 #
 # The target argument picks the env file, overlay, and COMPOSE_PROFILES.
@@ -103,7 +103,11 @@ case "$TARGET" in
     # 2026-11-20 (later): Theo retired Ripple the same day ("do not bring Ripple
     # back up"); 06ad serves the 27B + DFlash2 again. vllm-ripple and
     # vllm-gptoss containers are stopped, not removed.
-    PROFILES="qwen38-dflash"
+    # 2026-11-25: back to openai/gpt-oss-120b (Theo). Opt-in only: the OpenWebUI
+    # router and opencode default to Muse on d5dd; gpt-oss is a manual pick in
+    # the OpenWebUI model list and the `gptoss` opencode agent.
+    # Rollback: `qwen38-dflash` (stop vllm-gptoss first; both bind :8001).
+    PROFILES="gptoss"
     SSH_TARGET="spark-06ad"                                # plain ssh as $USER
     REMOTE_DIR="/home/tforrester/project-4-workspace"
     ;;
